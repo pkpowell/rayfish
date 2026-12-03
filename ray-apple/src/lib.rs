@@ -86,10 +86,17 @@ pub struct NodeStatus {
 }
 
 #[derive(uniffi::Record)]
+pub struct NetworkGroup {
+    pub name: String,
+    pub created_at: u64,
+}
+
+#[derive(uniffi::Record)]
 pub struct NodeMeshStatus {
     pub active: bool,
     pub ipv6: String,
     pub networks: Vec<Network>,
+    pub network_groups: Vec<NetworkGroup>,
 }
 
 #[derive(uniffi::Record)]
@@ -252,6 +259,7 @@ pub struct Network {
     pub peers: Vec<Peer>,
     pub pending_suggestions: u32,
     pub auto_accept_firewall: bool,
+    pub group: Option<String>,
 }
 
 #[derive(uniffi::Record)]
@@ -422,6 +430,7 @@ impl Node {
             endpoint_id,
             active,
             networks,
+            network_groups,
             identity,
             mdns_enabled: mdns_active,
             ..
@@ -479,16 +488,19 @@ impl Node {
             blocked: settings.blocked.iter().map(ToString::to_string).collect(),
             invitations: invitations(self.runtime.block_on(state.list_invitations())),
         };
-        let rules = settings
-            .networks
-            .iter()
-            .flat_map(|network| {
+        let global_rules = settings.ssh_allow.iter().map(|rule| SshRule {
+            network: "*".to_string(),
+            peer: rule.peer.clone(),
+            users: rule.users.clone(),
+        });
+        let rules = global_rules
+            .chain(settings.networks.iter().flat_map(|network| {
                 network.ssh_allow.iter().map(|rule| SshRule {
                     network: network.name.clone(),
                     peer: rule.peer.clone(),
                     users: rule.users.clone(),
                 })
-            })
+            }))
             .collect();
         let ssh = NodeSshStatus {
             enabled: settings.ssh_enabled,
@@ -567,13 +579,22 @@ impl Node {
                         .collect(),
                     pending_suggestions,
                     auto_accept_firewall,
+                    group: network.group,
                 }
+            })
+            .collect();
+        let network_groups = network_groups
+            .into_iter()
+            .map(|group| NetworkGroup {
+                name: group.name,
+                created_at: group.created_at.as_secs(),
             })
             .collect();
         let mesh = NodeMeshStatus {
             active,
             ipv6,
             networks,
+            network_groups,
         };
         Ok(NodeStatus {
             mesh,
@@ -845,6 +866,31 @@ impl Node {
             NetworkKey::AutoAcceptFirewall,
             value,
         ))?;
+        Ok(())
+    }
+
+    pub fn create_network_group(&self, name: String) -> Result<(), AppleError> {
+        self.state()?.create_network_group(&name)?;
+        Ok(())
+    }
+
+    pub fn rename_network_group(&self, name: String, new_name: String) -> Result<(), AppleError> {
+        self.state()?.rename_network_group(&name, &new_name)?;
+        Ok(())
+    }
+
+    pub fn delete_network_group(&self, name: String) -> Result<(), AppleError> {
+        self.state()?.delete_network_group(&name)?;
+        Ok(())
+    }
+
+    pub fn set_network_group(
+        &self,
+        network: String,
+        group: Option<String>,
+    ) -> Result<(), AppleError> {
+        self.state()?
+            .assign_network_group(&network, group.as_deref())?;
         Ok(())
     }
 
@@ -1364,6 +1410,12 @@ mod tests {
                     node.set_setting(GlobalSetting::Ssh, true).unwrap();
                     assert!(node.status().unwrap().ssh.enabled);
                     node.set_setting(GlobalSetting::Ssh, false).unwrap();
+                    node.set_ssh_rule("*".into(), "*".into(), vec!["*".into()], true)
+                        .unwrap();
+                    assert_eq!(node.status().unwrap().ssh.rules[0].network, "*");
+                    node.set_ssh_rule("*".into(), "*".into(), Vec::new(), false)
+                        .unwrap();
+                    assert!(node.status().unwrap().ssh.rules.is_empty());
                     let mut network = config::NetworkConfig {
                         name: "ssh-test".into(),
                         ..Default::default()

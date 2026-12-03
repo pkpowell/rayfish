@@ -388,6 +388,12 @@ impl NetworkRegistry {
             })
             .await;
         anyhow::ensure!(installed, "network '{name}' already active");
+        if !net_config.pending_admins.is_empty() {
+            for peer in &net_config.pending_admins {
+                self.pending_admin_peers.insert(*peer);
+            }
+            self.admin_grant_nudge.notify_one();
+        }
 
         tracing::info!(name = %name, key = %net_public_key, ip = %my_ip, "network restored (coordinator)");
 
@@ -646,6 +652,7 @@ impl NetworkRegistry {
         // sends every removed member its own `KickedFromNetwork`, so a person and
         // their devices leave on the same record rather than on N republished ones.
         finalize_removal(self, network, &state, &dht_notify, &targets).await;
+        self.drop_pending_admins(network, &targets);
 
         for member_id in &targets {
             tracing::info!(peer = %member_id.fmt_short(), network = %network, "kicked member");
@@ -1171,6 +1178,9 @@ impl Daemon {
     pub(crate) fn rebuild_ssh_authz(&self) {
         let mut map = HashMap::new();
         if let Ok(cfg) = config::load() {
+            if !cfg.ssh_allow.is_empty() {
+                map.insert("*".to_string(), cfg.ssh_allow.clone());
+            }
             for n in &cfg.networks {
                 if !n.ssh_allow.is_empty() || !n.managed_ssh_allow.is_empty() {
                     let mut rules = n.ssh_allow.clone();

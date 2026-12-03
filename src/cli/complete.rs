@@ -84,6 +84,15 @@ pub(crate) fn networks() -> ArgValueCompleter {
     ArgValueCompleter::new(|current: &OsStr| candidates(prefixed(current, network_names())))
 }
 
+/// Network names, plus `*` for commands that apply across all shared networks.
+pub(crate) fn networks_or_any() -> ArgValueCompleter {
+    ArgValueCompleter::new(|current: &OsStr| {
+        let mut found = network_names();
+        found.push("*".to_string());
+        candidates(prefixed(current, found))
+    })
+}
+
 /// Peers, scoped to the network already named on the line when there is one.
 pub(crate) fn peers() -> ArgValueCompleter {
     ArgValueCompleter::new(|current: &OsStr| peer_candidates(current, PeerFilter::Any))
@@ -405,6 +414,18 @@ fn peer_candidates(current: &OsStr, filter: PeerFilter) -> Vec<CompletionCandida
             Some((name, format!("{}, {}", peer.ipv6, peer.state)))
         })
         .collect();
+    if matches!(filter, PeerFilter::Any) {
+        for net in networks
+            .iter()
+            .filter(|net| named.is_none_or(|name| name == net.name))
+        {
+            for (alias, identity) in &net.aliases {
+                if !found.iter().any(|(name, _)| name == alias) {
+                    found.push((alias.clone(), format!("alias for {identity}")));
+                }
+            }
+        }
+    }
     // The same device is on the roster of every network it shares with us, and
     // a list that repeats a hostname three times is worse than useless.
     found.sort();

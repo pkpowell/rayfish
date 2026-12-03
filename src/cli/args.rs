@@ -57,6 +57,9 @@ pub(crate) enum Command {
         /// Route traffic through Tor (requires running Tor daemon with ControlPort 9051)
         #[arg(long)]
         tor: bool,
+        /// Assign the created network to a local group/folder
+        #[arg(long)]
+        group: Option<String>,
     },
     /// Join an existing network using its room id or an invite code
     Join {
@@ -85,6 +88,9 @@ pub(crate) enum Command {
         /// Run the join on an enrolled machine instead of this one.
         #[arg(long)]
         delegate: Option<ipc::ManagedMachineSelector>,
+        /// Assign the joined network to a local group/folder
+        #[arg(long)]
+        group: Option<String>,
     },
     /// Leave a network (remove from saved config)
     #[command(visible_alias = "rm")]
@@ -416,6 +422,17 @@ pub(crate) enum Command {
         network: String,
         #[command(subcommand)]
         action: AdminAction,
+        /// Emit machine-readable JSON instead of styled text
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// Organize networks into local groups on this device
+    ///
+    /// Groups act like folders for your own view in the CLI and UIs; they are
+    /// never shared with other peers.
+    Group {
+        #[command(subcommand)]
+        action: Option<GroupAction>,
         /// Emit machine-readable JSON instead of styled text
         #[arg(long, global = true)]
         json: bool,
@@ -807,17 +824,65 @@ pub(crate) enum ControllerAction {
 
 #[derive(Subcommand)]
 pub(crate) enum AdminAction {
-    /// Grant the network key to a member
+    /// Grant the network key to a member (queues if offline)
     Add {
-        /// Member hostname, mesh IP, short id, or full identity
+        /// Member hostname, local alias, mesh IP, short id, or full identity
+        #[arg(add = complete::peers())]
+        identity: String,
+    },
+    /// Cancel a queued admin grant before it is delivered
+    #[command(visible_aliases = ["rm", "del"])]
+    Cancel {
+        /// Member hostname, local alias, mesh IP, short id, or full identity
         #[arg(add = complete::peers())]
         identity: String,
     },
     /// List this network's key-holders
     ///
-    /// The local node, plus every member granted the key.
+    /// The local node, plus every member granted or queued for the key.
     #[command(visible_alias = "ls")]
     List,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum GroupAction {
+    /// Create a local network group
+    Create {
+        /// Group name (e.g. "Company A")
+        name: String,
+    },
+    /// Rename a local network group
+    Rename {
+        /// Current group name
+        name: String,
+        /// New group name
+        new_name: String,
+    },
+    /// Delete a local network group
+    ///
+    /// Keeps every network in the group connected and marks them ungrouped.
+    #[command(visible_aliases = ["rm", "del"])]
+    Delete {
+        /// Group name to delete
+        name: String,
+    },
+    /// List local network groups in display order
+    #[command(visible_alias = "ls")]
+    List,
+    /// Assign a network to a local group (creating the group if needed)
+    Assign {
+        /// Network name
+        #[arg(add = complete::networks())]
+        network: String,
+        /// Group name
+        group: String,
+    },
+    /// Remove a network from its local group
+    Unassign {
+        /// Network name
+        #[arg(add = complete::networks())]
+        network: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1135,14 +1200,14 @@ pub(crate) enum SshAction {
     Off,
     /// Authorize a peer to SSH into this node
     ///
-    /// Per network. `peer` is a hostname, mesh IP, short id, or `*` (any peer on
-    /// the network).
+    /// Per network, or across all shared networks when `network` is `*`. `peer`
+    /// is a hostname, mesh IP, short id, full identity, or `*` (any peer).
     #[command(visible_alias = "ok")]
     Allow {
-        /// Network name
-        #[arg(add = complete::networks())]
+        /// Network name, or `*` for all shared networks
+        #[arg(add = complete::networks_or_any())]
         network: String,
-        /// Peer (hostname / mesh IP / short id) or `*`
+        /// Peer (hostname / mesh IP / short id / identity) or `*`
         #[arg(add = complete::peers_or_any())]
         peer: String,
         /// Local accounts this peer may log in as (comma-separated). Omit for
@@ -1150,21 +1215,23 @@ pub(crate) enum SshAction {
         #[arg(long = "user", short = 'u', value_delimiter = ',')]
         user: Vec<String>,
     },
-    /// Revoke a peer's SSH authorization on a network
+    /// Revoke a peer's SSH authorization
+    ///
+    /// Pass `*` as `network` to remove an all-networks rule.
     #[command(visible_aliases = ["rm", "del"])]
     Deny {
-        /// Network name
-        #[arg(add = complete::networks())]
+        /// Network name, or `*` for all shared networks
+        #[arg(add = complete::networks_or_any())]
         network: String,
-        /// Peer (hostname / mesh IP / short id) or `*`
+        /// Peer (hostname / mesh IP / short id / identity) or `*`
         #[arg(add = complete::peers_or_any())]
         peer: String,
     },
-    /// Show the server state and per-network allow lists
+    /// Show the server state and allow lists
     #[command(visible_aliases = ["ls", "list"])]
     Show {
-        /// Optional network to filter to
-        #[arg(add = complete::networks())]
+        /// Optional network to filter to (`*` for all-networks rules)
+        #[arg(add = complete::networks_or_any())]
         network: Option<String>,
     },
 }

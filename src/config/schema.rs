@@ -3,6 +3,7 @@
 //! DNS overrides.
 
 use super::*;
+pub use ray_proto::ipc::NetworkGroup;
 
 /// How Rayfish integrates its resolver with the host.
 ///
@@ -331,6 +332,12 @@ pub struct NetworkConfig {
     /// verifiable roster. Never published in the GroupBlob.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub admins: Vec<EndpointId>,
+    /// Identities queued to receive the per-network secret key as soon as a
+    /// live mesh connection to them is established (`ray admin add`). Persisted
+    /// across restarts and cleared once the peer confirms saving the key or is
+    /// no longer a member of the network.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_admins: Vec<EndpointId>,
     /// This is an auto-minted 2-peer "direct connection" network (`ray connect`),
     /// not a user-created mesh. Tagged so `ray status` can label it `[direct]`
     /// and suppress its (non-shareable) room id.
@@ -389,6 +396,14 @@ pub struct NetworkConfig {
     /// default-route install and forward-loop routing on `ray up`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_node_use: Option<String>,
+    /// Local folder/group name for organizing this network in UIs and CLI.
+    /// Stored on this device only, never shared over the mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Local creation/join timestamp on this device (Unix seconds), used to
+    /// sort networks by creation order by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<UnixTimestampSecs>,
 }
 
 /// One mesh-SSH authorization entry: a peer and the local unix users it may log
@@ -565,6 +580,7 @@ pub(crate) fn empty_network_config(name: &str) -> NetworkConfig {
         auto_accept_firewall: false,
         auto_accept_files: true,
         admins: vec![],
+        pending_admins: vec![],
         direct: false,
         direct_peer: None,
         ssh_allow: vec![],
@@ -573,6 +589,8 @@ pub(crate) fn empty_network_config(name: &str) -> NetworkConfig {
         ephemeral_ttl_secs: None,
         exit_allow: vec![],
         exit_node_use: None,
+        group: None,
+        created_at: None,
     }
 }
 
@@ -764,9 +782,14 @@ pub struct AppConfig {
     pub endpoint_hints: Vec<EndpointHint>,
     /// Global toggle for the embedded mesh SSH server (`ray firewall ssh on`).
     /// When on, the daemon listens on each mesh IP's configured SSH port and admits peers
-    /// authorized in a network's local or managed SSH allow list. Off by default.
+    /// authorized in `ssh_allow` or a network's local or managed SSH allow list. Off by default.
     #[serde(default)]
     pub ssh_enabled: bool,
+    /// Peers authorized to SSH into this node across all shared networks
+    /// (`ray ssh allow '*' <peer>`). A peer must still share at least one
+    /// verified network with this node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh_allow: Vec<SshRule>,
     /// Port peers use to reach the embedded SSH server over the mesh.
     #[serde(default = "default_ssh_port")]
     pub ssh_port: u16,
@@ -889,6 +912,10 @@ pub struct AppConfig {
     /// Pending and reusable machine-enrollment credentials minted here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enrollment_credentials: Vec<EnrollmentCredential>,
+    /// Local network groups/folders in creation order (stored on this device
+    /// only, never shared over the mesh).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network_groups: Vec<NetworkGroup>,
 }
 
 impl Default for AppConfig {
@@ -907,6 +934,7 @@ impl Default for AppConfig {
             quic_window_mib: QuicWindowMiB::default(),
             endpoint_hints: Vec::new(),
             ssh_enabled: false,
+            ssh_allow: Vec::new(),
             ssh_port: default_ssh_port(),
             v4_bridge: true,
             pf_passthrough: true,
@@ -931,6 +959,7 @@ impl Default for AppConfig {
             managed_machines: Vec::new(),
             forgotten_machines: Vec::new(),
             enrollment_credentials: Vec::new(),
+            network_groups: Vec::new(),
         }
     }
 }
